@@ -24,6 +24,10 @@
   .stat { font-size:14px; color:var(--mute); margin-top:10px; }
   .stat b { color:var(--fg); font-weight:600; }
   button#go { width:100%; padding:16px; font-size:18px; font-weight:600; border:0; border-radius:12px; background:var(--acc); color:#04121c; cursor:pointer; }
+  button.alt { width:100%; padding:12px; font-size:16px; font-weight:600; border:1px solid var(--line); border-radius:10px; background:#0e1216; color:var(--fg); cursor:pointer; }
+  #sensorMsg { color:#ffb020; font-size:14px; margin-top:10px; min-height:1.4em; }
+  pre#sensorOut { margin:10px 0 0; font:13px/1.6 ui-monospace,Menlo,monospace; color:var(--fg); white-space:pre-wrap; }
+  canvas#spark { width:100%; height:90px; background:#000; border-radius:8px; display:block; margin-top:10px; }
   ol { margin:0; padding-left:20px; color:var(--mute); font-size:14px; } ol li { margin:4px 0; }
   #stage { position:fixed; inset:0; background:#000; z-index:10; touch-action:none; }
   #stage[hidden] { display:none; }
@@ -75,6 +79,13 @@
       <li>If the letters look squashed or stretched, change the frames per column or your wave speed.</li>
       <li>Tap the screen to stop. A long-exposure photo (1 second) captures it even better than your eyes.</li>
     </ol>
+  </div>
+  <div class="card">
+    <label>Motion sensor test (step 1 of the accelerometer version)</label>
+    <button class="alt" id="sensorBtn">Test motion sensor</button>
+    <div id="sensorMsg"></div>
+    <canvas id="spark" width="600" height="90" hidden></canvas>
+    <pre id="sensorOut"></pre>
   </div>
 </main>
 
@@ -185,6 +196,71 @@
   $('go').addEventListener('click', start);
   addEventListener('keydown', e => { if (e.key === 'Escape' && running) stop(); });
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && running) stop(); });
+
+  // ---- motion sensor test ----
+  // Goal: find out whether this phone + browser delivers motion data fast enough to
+  // time the slices from the real swing instead of a fixed timer. Nothing here changes the display yet.
+  const sBtn = $('sensorBtn'), sMsg = $('sensorMsg'), sOut = $('sensorOut'), spark = $('spark');
+  let sOn = false, ui = 0, check = 0, last = null, gaps, hist, mean, peak, lastSign, lastCross, halves, lastTs;
+  function sReset() { gaps = []; hist = []; mean = null; peak = 0; lastSign = 0; lastCross = 0; halves = []; lastTs = 0; last = null; }
+  function onMotion(e) {
+    const a = e.accelerationIncludingGravity;
+    if (!a || a.x == null) return;
+    const now = performance.now();
+    if (lastTs) { gaps.push(now - lastTs); if (gaps.length > 60) gaps.shift(); }
+    lastTs = now;
+    if (mean === null) mean = a.x;
+    mean += (a.x - mean) * 0.02;            // slow average = gravity pull plus drift; subtract it to isolate the swing
+    const hp = a.x - mean;                  // sideways acceleration in portrait: x axis
+    peak = Math.max(peak, Math.abs(hp));
+    hist.push(hp); if (hist.length > 300) hist.shift();
+    const sign = Math.abs(hp) > 0.8 ? Math.sign(hp) : 0;   // ignore small wobble
+    if (sign && sign !== lastSign) {
+      if (lastSign && lastCross) { halves.push(now - lastCross); if (halves.length > 6) halves.shift(); }
+      lastSign = sign; lastCross = now;
+    }
+    last = { x: a.x, y: a.y, z: a.z, rot: e.rotationRate };
+  }
+  function sRender() {
+    if (!last) return;
+    const avg = gaps.length ? gaps.reduce((s, v) => s + v, 0) / gaps.length : 0;
+    const half = halves.length >= 2 ? halves.reduce((s, v) => s + v, 0) / halves.length : 0;
+    const f = n => (n < 0 ? '' : ' ') + n.toFixed(2);
+    sOut.textContent =
+      `sensor rate   ${avg ? Math.round(1000 / avg) + ' Hz' : '…'}\n` +
+      `accel x/y/z   ${f(last.x)} ${f(last.y)} ${f(last.z)} m/s²\n` +
+      (last.rot && last.rot.alpha != null ? `rotation      ${f(last.rot.alpha)} ${f(last.rot.beta)} ${f(last.rot.gamma)} °/s\n` : '') +
+      `peak swing    ${peak.toFixed(1)} m/s²\n` +
+      `swing         ${half ? (500 / half).toFixed(1) + ' Hz  (turn every ' + Math.round(half) + ' ms)' : 'swing the phone side to side…'}`;
+    const g = spark.getContext('2d'), W = spark.width, H = spark.height;
+    g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+    g.strokeStyle = '#333'; g.beginPath(); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
+    const sc = Math.max(4, peak) ;
+    g.strokeStyle = color.value; g.lineWidth = 2; g.beginPath();
+    hist.forEach((v, i) => { const x = i / 300 * W, y = H / 2 - v / sc * (H / 2 - 4); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+  }
+  function sStop() {
+    sOn = false; removeEventListener('devicemotion', onMotion); clearInterval(ui); clearTimeout(check);
+    sBtn.textContent = 'Test motion sensor';
+  }
+  async function sStart() {
+    sMsg.textContent = '';
+    if (!window.DeviceMotionEvent) { sMsg.textContent = 'This browser has no motion sensor API.'; return; }
+    if (!window.isSecureContext) { sMsg.textContent = 'Motion sensors need HTTPS. Open the https:// address of this page.'; return; }
+    if (typeof DeviceMotionEvent.requestPermission === 'function') {   // iPhone: must be asked inside a tap
+      try {
+        if (await DeviceMotionEvent.requestPermission() !== 'granted') {
+          sMsg.textContent = 'Permission denied. On iPhone: Settings > Safari > Motion & Orientation Access, then reload.'; return;
+        }
+      } catch (err) { sMsg.textContent = 'Permission request failed: ' + err.message; return; }
+    }
+    sReset(); sOn = true; spark.hidden = false; sBtn.textContent = 'Stop test';
+    addEventListener('devicemotion', onMotion);
+    ui = setInterval(sRender, 100);
+    check = setTimeout(() => { if (!last) sMsg.textContent = 'No data after 2 seconds. A desktop has no motion sensor, and some in-app browsers block it. Try Safari or Chrome directly.'; }, 2000);
+  }
+  sBtn.addEventListener('click', () => sOn ? sStop() : sStart());
 })();
 </script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
