@@ -294,7 +294,7 @@
   let sOn = false, ui = 0, check = 0, last = null, gaps, hist, mean, peak, lastSign, lastCross, halves, lastTs;
   function sReset() { gaps = []; hist = []; mean = null; peak = 0; lastSign = 0; lastCross = 0; halves = []; lastTs = 0; last = null; }
   function onMotion(e) {
-    const a = e.accelerationIncludingGravity;
+    const a = e.acceleration && e.acceleration.x != null ? e.acceleration : e.accelerationIncludingGravity;   // gravity-free when the phone gives it
     if (!a || a.x == null) return;
     const now = performance.now();
     if (lastTs) { gaps.push(now - lastTs); if (gaps.length > 60) gaps.shift(); }
@@ -304,7 +304,7 @@
     const hp = a.x - mean;                  // sideways acceleration in portrait: x axis
     peak = Math.max(peak, Math.abs(hp));
     hist.push(hp); if (hist.length > 300) hist.shift();
-    const sign = Math.abs(hp) > 0.8 ? Math.sign(hp) : 0;   // ignore small wobble
+    const sign = Math.abs(hp) > 0.4 ? Math.sign(hp) : 0;   // ignore small wobble
     if (sign && sign !== lastSign) {
       if (lastSign && lastCross) { halves.push(now - lastCross); if (halves.length > 6) halves.shift(); }
       lastSign = sign; lastCross = now;
@@ -316,12 +316,20 @@
     const avg = gaps.length ? gaps.reduce((s, v) => s + v, 0) / gaps.length : 0;
     const half = halves.length >= 2 ? halves.reduce((s, v) => s + v, 0) / halves.length : 0;
     const f = n => (n < 0 ? '' : ' ') + n.toFixed(2);
+    // Target for a swing 20 cm each side: centre speed = dot size x slices per second (one slice per dot).
+    const vIdeal = (+slit.value / ROWS) / 100 * hz / +hold.value, wT = vIdeal / 0.2;
+    const fT = wT / (2 * Math.PI), halfT = 500 / fT, aT = wT * wT * 0.2;
+    const fNow = half ? 500 / half : 0;
+    const verdict = !half ? 'swing the phone side to side…' :
+      fNow > fT * 1.3 ? 'TOO FAST, slow down' : fNow < fT * 0.7 ? 'too slow, speed up a little' : 'GOOD';
     sOut.textContent =
       `sensor rate   ${avg ? Math.round(1000 / avg) + ' Hz' : '…'}\n` +
       `accel x/y/z   ${f(last.x)} ${f(last.y)} ${f(last.z)} m/s²\n` +
       (last.rot && last.rot.alpha != null ? `rotation      ${f(last.rot.alpha)} ${f(last.rot.beta)} ${f(last.rot.gamma)} °/s\n` : '') +
-      `peak swing    ${peak.toFixed(1)} m/s²\n` +
-      `swing         ${half ? (500 / half).toFixed(1) + ' Hz  (turn every ' + Math.round(half) + ' ms)' : 'swing the phone side to side…'}`;
+      `peak swing    ${peak.toFixed(1)} m/s²   (target about ${aT.toFixed(1)})\n` +
+      `swing         ${half ? fNow.toFixed(2) + ' Hz  (turn every ' + Math.round(half) + ' ms)' : '…'}\n` +
+      `target        ${fT.toFixed(2)} Hz  (turn every ${Math.round(halfT)} ms)\n` +
+      `verdict       ${verdict}`;
     const g = spark.getContext('2d'), W = spark.width, H = spark.height;
     g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
     g.strokeStyle = '#333'; g.beginPath(); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
