@@ -47,6 +47,7 @@
     </div>
     <canvas id="preview" aria-label="Preview of the dot pattern"></canvas>
     <div class="stat" id="stat"></div>
+    <div class="stat" id="slow" hidden style="color:#ffb020"></div>
   </div>
 
   <div class="card">
@@ -199,12 +200,25 @@
   }
   [msg, slit, hold, dir, color, sync, flip, lat, $('font')].forEach(e => e.addEventListener('input', refresh));
 
+  let slitTouched = false;
+  slit.addEventListener('input', () => { slitTouched = true; });
+
   // Measure the screen's real refresh rate: it caps how many columns per second we can show.
   (function measure() {
     const t = []; let n = 0;
     (function f(ts) { t.push(ts); if (++n < 40) requestAnimationFrame(f); else {
       const dt = (t[t.length - 1] - t[5]) / (t.length - 6);
-      hz = Math.max(30, Math.min(240, Math.round(1000 / dt / 5) * 5)); refresh();
+      hz = Math.max(30, Math.min(240, Math.round(1000 / dt / 5) * 5));
+      // Pick a letter height that suits this screen: one slice per dot at a natural 1 m/s swing means
+      // dot = 1 m/s / hz, so letter height = rows x 100 / hz cm (about 8 cm at 60 Hz, 4 cm at 120 Hz).
+      if (!slitTouched) slit.value = Math.min(10, Math.max(2, Math.round(ROWS * 100 / hz * 2) / 2));
+      // A 60 on an iPhone is often Safari's own cap (120 Hz phones only get 120 once it is lifted), not the screen.
+      const ios = /iPhone|iPad/.test(navigator.userAgent), chrome = /CriOS|FxiOS|EdgiOS/.test(navigator.userAgent);
+      $('slow').hidden = !(hz <= 65 && ios);
+      $('slow').textContent = chrome
+        ? 'This page is running at 60 slices a second. Chrome on iPhone uses Apple\'s web engine and has no setting to lift that cap, so on a 120 Hz iPhone open this page in Safari instead. Low Power Mode also forces 60.'
+        : 'This page is running at 60 slices a second. On a 120 Hz iPhone, turn off "Prefer Page Rendering Updates near 60fps" under Settings, Safari, Advanced (Feature Flags or Experimental Features, depending on your iOS), then fully close and reopen Safari. Low Power Mode also forces 60.';
+      refresh();
     } })(performance.now());
   })();
   refresh();
