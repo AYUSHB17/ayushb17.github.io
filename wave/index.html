@@ -43,7 +43,7 @@
   <div class="card">
     <div class="field">
       <label for="msg">Message (short works best)</label>
-      <input type="text" id="msg" value="HELLO" maxlength="24" autocomplete="off" autocapitalize="characters">
+      <input type="text" id="msg" value="HI" maxlength="24" autocomplete="off" autocapitalize="characters">
     </div>
     <canvas id="preview" aria-label="Preview of the dot pattern"></canvas>
     <div class="stat" id="stat"></div>
@@ -51,8 +51,8 @@
 
   <div class="card">
     <div class="field">
-      <div class="row"><label for="slit">Slit width</label><output id="slitOut"></output></div>
-      <input type="range" id="slit" min="2" max="24" value="8">
+      <div class="row"><label for="slit">Letter height (smaller = slower, gentler swing)</label><output id="slitOut"></output></div>
+      <input type="range" id="slit" min="2" max="10" step="0.5" value="4">
     </div>
     <div class="field">
       <div class="row"><label for="hold">Frames per column (higher = slower)</label><output id="holdOut"></output></div>
@@ -75,8 +75,9 @@
   <div class="card" style="margin-top:14px">
     <ol>
       <li>Turn the room lights down and the phone brightness up.</li>
-      <li>Hold the phone upright at arm's length. Swing it sideways in about the time shown above.</li>
-      <li>If the letters look squashed or stretched, change the frames per column or your wave speed.</li>
+      <li>Hold the phone upright at arm's length and sweep it sideways by the distance and time shown above, then repeat.</li>
+      <li>Keep your eyes still: look at a fixed spot just past the phone. If you follow the phone, the text smears into a bar.</li>
+      <li>Dashes mean you swing too fast, a bar means too slow: change the letter height or your speed. A screen only flashes 60 to 120 times a second, so keep the message to 2 or 3 letters.</li>
       <li>Tap the screen to stop. A long-exposure photo (1 second) captures it even better than your eyes.</li>
     </ol>
   </div>
@@ -93,7 +94,7 @@
 
 <script>
 (() => {
-  const ROWS = 12, GAP_COLS = 6;
+  const ROWS = 12, GAP_COLS = 6, CSS_PX_PER_CM = 63;
   const $ = id => document.getElementById(id);
   const msg = $('msg'), slit = $('slit'), hold = $('hold'), dir = $('dir'), color = $('color');
   const preview = $('preview'), stat = $('stat'), stage = $('stage'), screen = $('screen'), hint = $('hint');
@@ -140,11 +141,14 @@
     cols.forEach((col, x) => col.forEach((on, y) => { if (on) p.fillRect(dot + x * dot, dot + y * dot, dot - 1, dot - 1); }));
     const n = cols.length + GAP_COLS, h = +hold.value;
     const secs = n * h / hz;
-    stat.innerHTML = `<b>${cols.length}</b> columns, your screen draws about <b>${hz} per second</b>. One pass takes <b>${secs.toFixed(2)} s</b>: swing the phone across in about that long.`;
+    // Every slice is a square dot as wide as it is tall. Swing so that one slice lands one dot-width
+    // after the previous one: speed = dot size x slices per second. Smaller letters need a slower swing.
+    const dotCm = slit.value / ROWS, sweepCm = n * dotCm, speed = dotCm * hz / h / 100;
+    stat.innerHTML = `Your screen draws about <b>${hz} slices per second</b>. One pass is <b>${cols.length}</b> slices: sweep the phone about <b>${Math.round(sweepCm)} cm</b> in <b>${secs.toFixed(2)} s</b> (about ${speed.toFixed(2)} m/s, a relaxed arm swing).`;
   }
 
   function refresh() {
-    $('slitOut').textContent = slit.value + ' px';
+    $('slitOut').textContent = slit.value + ' cm';
     $('holdOut').textContent = hold.value;
     drawPreview();
   }
@@ -163,7 +167,7 @@
   // ---- stage ----
   let running = false, raf = 0, wake = null;
   async function start() {
-    const cols = currentCols(), n = cols.length, h = +hold.value, sw = +slit.value, col = color.value;
+    const cols = currentCols(), n = cols.length, h = +hold.value, col = color.value;
     stage.hidden = false; running = true; hint.style.opacity = 1;
     try { await stage.requestFullscreen?.(); } catch (e) {}
     try { wake = await navigator.wakeLock?.request('screen'); } catch (e) {}
@@ -171,8 +175,10 @@
     const W = screen.width = Math.round(stage.clientWidth * dpr);
     const H = screen.height = Math.round(stage.clientHeight * dpr);
     const g = screen.getContext('2d');
-    const slitPx = Math.max(1, Math.round(sw * dpr)), x0 = Math.round((W - slitPx) / 2);
-    const cell = H / ROWS, pad = cell * 0.12;
+    // Square dots: slice width = dot height. 1 CSS px is about 0.159 mm on phones, so 1 cm is about 63 CSS px.
+    const letterPx = Math.min(+slit.value * CSS_PX_PER_CM * dpr, H * 0.96);
+    const cell = letterPx / ROWS, pad = cell * 0.12, top = (H - letterPx) / 2;
+    const slitPx = Math.max(1, Math.round(cell - pad * 2)), x0 = Math.round((W - slitPx) / 2);
     let frame = 0, idx = -1;
     function tick() {
       if (!running) return;
@@ -180,7 +186,7 @@
         idx = (idx + 1) % n;
         g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
         g.fillStyle = col;
-        cols[idx].forEach((on, y) => { if (on) g.fillRect(x0, y * cell + pad, slitPx, cell - pad * 2); });
+        cols[idx].forEach((on, y) => { if (on) g.fillRect(x0, top + y * cell + pad, slitPx, cell - pad * 2); });
       }
       raf = requestAnimationFrame(tick);
     }
