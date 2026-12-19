@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wave Message</title>
+<meta name="claude:search" content="A phone toy that writes a text message in mid-air. Type a short message, press start, then swing the phone side to side in a dark room: the screen flashes one thin vertical slice of the text at a time, so the words appear to float in the air. A persistence-of-vision or POV display, like the old Nokia wave messaging feature and LED light-wand message toys.">
+<style>
+  :root { color-scheme: dark; --bg:#0b0d10; --card:#14181d; --line:#252b33; --fg:#e8ecf1; --mute:#8b95a3; --acc:#4cc2ff; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:22px; margin:4px 0 2px; }
+  p.lead { color:var(--mute); margin:0 0 18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:14px; }
+  label { display:block; font-size:13px; color:var(--mute); margin:0 0 6px; }
+  .row { display:flex; justify-content:space-between; align-items:baseline; }
+  .row output { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
+  input[type=text], select { width:100%; padding:12px; font-size:18px; border-radius:8px; border:1px solid var(--line); background:#0e1216; color:var(--fg); }
+  input[type=range] { width:100%; accent-color:var(--acc); }
+  .field { margin-bottom:14px; } .field:last-child { margin-bottom:0; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  canvas#preview { width:100%; background:#000; border-radius:8px; display:block; image-rendering:pixelated; }
+  .stat { font-size:14px; color:var(--mute); margin-top:10px; }
+  .stat b { color:var(--fg); font-weight:600; }
+  button#go { width:100%; padding:16px; font-size:18px; font-weight:600; border:0; border-radius:12px; background:var(--acc); color:#04121c; cursor:pointer; }
+  ol { margin:0; padding-left:20px; color:var(--mute); font-size:14px; } ol li { margin:4px 0; }
+  #stage { position:fixed; inset:0; background:#000; z-index:10; touch-action:none; }
+  #stage[hidden] { display:none; }
+  #stage canvas { width:100%; height:100%; display:block; }
+  #hint { position:absolute; left:0; right:0; top:14px; text-align:center; color:#666; font-size:14px; transition:opacity .8s; pointer-events:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Wave Message</h1>
+  <p class="lead">Write words in the air. Type a short message, hit start, then swing your phone side to side in a dark room.</p>
+
+  <div class="card">
+    <div class="field">
+      <label for="msg">Message (short works best)</label>
+      <input type="text" id="msg" value="HELLO" maxlength="24" autocomplete="off" autocapitalize="characters">
+    </div>
+    <canvas id="preview" aria-label="Preview of the dot pattern"></canvas>
+    <div class="stat" id="stat"></div>
+  </div>
+
+  <div class="card">
+    <div class="field">
+      <div class="row"><label for="slit">Slit width</label><output id="slitOut"></output></div>
+      <input type="range" id="slit" min="2" max="24" value="8">
+    </div>
+    <div class="field">
+      <div class="row"><label for="hold">Frames per column (higher = slower)</label><output id="holdOut"></output></div>
+      <input type="range" id="hold" min="1" max="4" value="1">
+    </div>
+    <div class="two">
+      <div class="field">
+        <label for="dir">Wave direction</label>
+        <select id="dir"><option value="r">Left to right →</option><option value="l">Right to left ←</option></select>
+      </div>
+      <div class="field">
+        <label for="color">Colour</label>
+        <select id="color"><option value="#ffffff">White</option><option value="#39ff6a">Green</option><option value="#ff3b3b">Red</option><option value="#4cc2ff">Blue</option><option value="#ffb020">Amber</option></select>
+      </div>
+    </div>
+  </div>
+
+  <button id="go">Start waving</button>
+
+  <div class="card" style="margin-top:14px">
+    <ol>
+      <li>Turn the room lights down and the phone brightness up.</li>
+      <li>Hold the phone upright at arm's length. Swing it sideways in about the time shown above.</li>
+      <li>If the letters look squashed or stretched, change the frames per column or your wave speed.</li>
+      <li>Tap the screen to stop. A long-exposure photo (1 second) captures it even better than your eyes.</li>
+    </ol>
+  </div>
+</main>
+
+<div id="stage" hidden><canvas id="screen"></canvas><div id="hint">Wave me side to side. Tap to stop.</div></div>
+
+<script>
+(() => {
+  const ROWS = 12, GAP_COLS = 6;
+  const $ = id => document.getElementById(id);
+  const msg = $('msg'), slit = $('slit'), hold = $('hold'), dir = $('dir'), color = $('color');
+  const preview = $('preview'), stat = $('stat'), stage = $('stage'), screen = $('screen'), hint = $('hint');
+  let hz = 60;
+
+  // Turn text into a grid of on/off dots: cols[x][y] = 1 when that dot is lit.
+  // Canvas does the glyph drawing, so any character the browser can render works.
+  function makeBitmap(text) {
+    const c = document.createElement('canvas');
+    const font = 'bold 12px "Helvetica Neue",Arial,sans-serif';
+    const probe = c.getContext('2d'); probe.font = font;
+    const adv = [...text].map(ch => Math.ceil(probe.measureText(ch).width));
+    const w = Math.max(1, adv.reduce((a, b) => a + b + 1, 0));
+    c.width = w; c.height = ROWS;               // resizing resets the context, so set the font again
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.font = font; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = '#000';
+    let x = 0; [...text].forEach((ch, i) => { ctx.fillText(ch, x, 9); x += adv[i] + 1; });
+    const d = ctx.getImageData(0, 0, w, ROWS).data;
+    const cols = [];
+    for (let i = 0; i < w; i++) {
+      const col = [];
+      for (let y = 0; y < ROWS; y++) col.push(d[(y * w + i) * 4 + 3] > 110 ? 1 : 0);
+      cols.push(col);
+    }
+    const blank = col => !col.some(Boolean);
+    while (cols.length && blank(cols[0])) cols.shift();
+    while (cols.length && blank(cols[cols.length - 1])) cols.pop();
+    return cols;
+  }
+
+  function currentCols() {
+    const cols = makeBitmap(msg.value.trim() || ' ');
+    const out = dir.value === 'r' ? cols.slice() : cols.slice().reverse();
+    for (let i = 0; i < GAP_COLS; i++) out.push(new Array(ROWS).fill(0));  // dark pause between repeats
+    return out;
+  }
+
+  function drawPreview() {
+    const cols = makeBitmap(msg.value.trim() || ' ');
+    const dot = Math.max(2, Math.min(12, Math.floor(520 / Math.max(1, cols.length))));
+    preview.width = cols.length * dot + dot * 2; preview.height = ROWS * dot + dot * 2;
+    const p = preview.getContext('2d'); p.fillStyle = '#000'; p.fillRect(0, 0, preview.width, preview.height);
+    p.fillStyle = color.value;
+    cols.forEach((col, x) => col.forEach((on, y) => { if (on) p.fillRect(dot + x * dot, dot + y * dot, dot - 1, dot - 1); }));
+    const n = cols.length + GAP_COLS, h = +hold.value;
+    const secs = n * h / hz;
+    stat.innerHTML = `<b>${cols.length}</b> columns, your screen draws about <b>${hz} per second</b>. One pass takes <b>${secs.toFixed(2)} s</b>: swing the phone across in about that long.`;
+  }
+
+  function refresh() {
+    $('slitOut').textContent = slit.value + ' px';
+    $('holdOut').textContent = hold.value;
+    drawPreview();
+  }
+  [msg, slit, hold, dir, color].forEach(e => e.addEventListener('input', refresh));
+
+  // Measure the screen's real refresh rate: it caps how many columns per second we can show.
+  (function measure() {
+    const t = []; let n = 0;
+    (function f(ts) { t.push(ts); if (++n < 40) requestAnimationFrame(f); else {
+      const dt = (t[t.length - 1] - t[5]) / (t.length - 6);
+      hz = Math.max(30, Math.min(240, Math.round(1000 / dt / 5) * 5)); refresh();
+    } })(performance.now());
+  })();
+  refresh();
+
+  // ---- stage ----
+  let running = false, raf = 0, wake = null;
+  async function start() {
+    const cols = currentCols(), n = cols.length, h = +hold.value, sw = +slit.value, col = color.value;
+    stage.hidden = false; running = true; hint.style.opacity = 1;
+    try { await stage.requestFullscreen?.(); } catch (e) {}
+    try { wake = await navigator.wakeLock?.request('screen'); } catch (e) {}
+    const dpr = window.devicePixelRatio || 1;
+    const W = screen.width = Math.round(stage.clientWidth * dpr);
+    const H = screen.height = Math.round(stage.clientHeight * dpr);
+    const g = screen.getContext('2d');
+    const slitPx = Math.max(1, Math.round(sw * dpr)), x0 = Math.round((W - slitPx) / 2);
+    const cell = H / ROWS, pad = cell * 0.12;
+    let frame = 0, idx = -1;
+    function tick() {
+      if (!running) return;
+      if (frame++ % h === 0) {
+        idx = (idx + 1) % n;
+        g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+        g.fillStyle = col;
+        cols[idx].forEach((on, y) => { if (on) g.fillRect(x0, y * cell + pad, slitPx, cell - pad * 2); });
+      }
+      raf = requestAnimationFrame(tick);
+    }
+    tick();
+    setTimeout(() => { hint.style.opacity = 0; }, 2500);
+    setTimeout(() => stage.addEventListener('pointerdown', stop, { once: true }), 500);  // ignore the tap that started it
+  }
+  function stop() {
+    running = false; cancelAnimationFrame(raf); stage.hidden = true;
+    try { wake?.release(); } catch (e) {}
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  }
+  $('go').addEventListener('click', start);
+  addEventListener('keydown', e => { if (e.key === 'Escape' && running) stop(); });
+  document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && running) stop(); });
+})();
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
