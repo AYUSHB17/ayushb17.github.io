@@ -51,6 +51,10 @@
 
   <div class="card">
     <div class="field">
+      <label for="font">Letter style</label>
+      <select id="font"><option value="compact">Compact 3×5 (easiest to read)</option><option value="detailed">Detailed (12 rows, needs a very fast swing)</option></select>
+    </div>
+    <div class="field">
       <div class="row"><label for="slit">Letter height (smaller = slower, gentler swing)</label><output id="slitOut"></output></div>
       <input type="range" id="slit" min="2" max="10" step="0.5" value="8">
     </div>
@@ -61,7 +65,7 @@
     <div class="two">
       <div class="field">
         <label for="dir">Text shows while swinging</label>
-        <select id="dir"><option value="r">to the right →</option><option value="l">to the left ←</option></select>
+        <select id="dir"><option value="r">to the right →</option><option value="l">to the left ←</option><option value="b">both ways (set the delay first)</option></select>
       </div>
       <div class="field">
         <label for="color">Colour</label>
@@ -102,7 +106,34 @@
 
 <script>
 (() => {
-  const ROWS = 12, GAP_COLS = 6, CSS_PX_PER_CM = 63;
+  let ROWS = 5;                         // dot rows: 5 for the compact font, 12 for the detailed one (set in makeBitmap)
+  const GAP_COLS = 6, CSS_PX_PER_CM = 63;
+  // Hand-drawn 3x5 letters, 15 digits per glyph, row by row. A word costs 4 slices per letter instead of 6 to 7,
+  // which matters because the eye only holds an image for about 0.1 s and a 60 Hz screen gives 6 slices in that time.
+  const FONT35 = {
+    A:'010101111101101', B:'110101110101110', C:'011100100100011', D:'110101101101110', E:'111100110100111',
+    F:'111100110100100', G:'011100101101011', H:'101101111101101', I:'111010010010111', J:'001001001101010',
+    K:'101101110101101', L:'100100100100111', M:'101111111101101', N:'111101101101101', O:'010101101101010',
+    P:'110101110100100', Q:'010101101111011', R:'110101110101101', S:'011100010001110', T:'111010010010010',
+    U:'101101101101111', V:'101101101101010', W:'101101111111101', X:'101101010101101', Y:'101101010010010',
+    Z:'111001010100111', 0:'111101101101111', 1:'010110010010111', 2:'110001010100111', 3:'110001010001110',
+    4:'101101111001001', 5:'111100110001110', 6:'011100111101111', 7:'111001010010010', 8:'111101111101111',
+    9:'111101111001110', '!':'010010010000010', '?':'110001010000010', '.':'000000000000010', '-':'000000111000000'
+  };
+  function makeBitmapCompact(text) {
+    const cols = [], blank = () => new Array(5).fill(0), chars = [...text.toUpperCase()];
+    chars.forEach((ch, i) => {
+      if (ch === ' ') { cols.push(blank(), blank()); }
+      else {
+        const g = FONT35[ch] || FONT35['?'];
+        for (let x = 0; x < 3; x++) { const col = []; for (let y = 0; y < 5; y++) col.push(g[y * 3 + x] === '1' ? 1 : 0); cols.push(col); }
+      }
+      if (i < chars.length - 1) cols.push(blank());
+    });
+    while (cols.length && !cols[0].some(Boolean)) cols.shift();
+    while (cols.length && !cols[cols.length - 1].some(Boolean)) cols.pop();
+    return cols;
+  }
   const $ = id => document.getElementById(id);
   const msg = $('msg'), slit = $('slit'), hold = $('hold'), dir = $('dir'), color = $('color');
   const sync = $('sync'), flip = $('flip'), lat = $('lat');
@@ -112,6 +143,8 @@
   // Turn text into a grid of on/off dots: cols[x][y] = 1 when that dot is lit.
   // Canvas does the glyph drawing, so any character the browser can render works.
   function makeBitmap(text) {
+    if ($('font').value === 'compact') { ROWS = 5; return makeBitmapCompact(text); }
+    ROWS = 12;
     const c = document.createElement('canvas');
     const font = 'bold 12px "Helvetica Neue",Arial,sans-serif';
     const probe = c.getContext('2d'); probe.font = font;
@@ -164,7 +197,7 @@
     $('holdOut').textContent = hold.value;
     drawPreview();
   }
-  [msg, slit, hold, dir, color, sync, flip, lat].forEach(e => e.addEventListener('input', refresh));
+  [msg, slit, hold, dir, color, sync, flip, lat, $('font')].forEach(e => e.addEventListener('input', refresh));
 
   // Measure the screen's real refresh rate: it caps how many columns per second we can show.
   (function measure() {
@@ -228,7 +261,7 @@
     const g = screen.getContext('2d');
     // Square dots: slice width = dot height. 1 CSS px is about 0.159 mm on phones, so 1 cm is about 63 CSS px.
     const letterPx = Math.min(+slit.value * CSS_PX_PER_CM * dpr, H * 0.96);
-    const cell = letterPx / ROWS, pad = cell * 0.12, top = (H - letterPx) / 2;
+    const cell = letterPx / ROWS, pad = cell * 0.05, top = (H - letterPx) / 2;   // small gap: solid dots read as shapes, a grid reads as dots
     const slitPx = Math.max(1, Math.round(cell - pad * 2)), x0 = Math.round((W - slitPx) / 2);
     const tcols = makeBitmap(msg.value.trim() || ' '), N = tcols.length;
     const textCm = N * (+slit.value / ROWS), goRight = dir.value === 'r', latMs = +lat.value;
@@ -249,13 +282,14 @@
           else {
             const v = S.w * S.ampCm / 100, ideal = (+slit.value / ROWS) / 100 * hz / h;
             hint.textContent = `locked: swing ±${Math.round(S.ampCm)} cm, ${(2 * Math.PI / S.w).toFixed(1)} s per cycle, ${v.toFixed(2)} m/s ` +
-              (v > ideal * 1.3 ? `(too fast, aim for ${ideal.toFixed(2)})` : v < ideal * 0.4 ? `(too slow, aim for ${ideal.toFixed(2)})` : '(good)');
+              (v > ideal * 1.3 ? `(too fast, aim for ${ideal.toFixed(2)})` : v < ideal * 0.4 ? `(too slow, aim for ${ideal.toFixed(2)})` : '(good)') +
+              (textCm > 1.6 * S.ampCm ? ` | the word is ${Math.round(textCm)} cm wide, wider than your swing: swing wider or shorten it` : '');
           }
           hint.style.opacity = 1;
         }
         // Show the slice that belongs at the phone's position right now (extrapolated by the sensor delay).
         const p = Math.max(-1.3, Math.min(1.3, S.p + S.v * (now - S.t + latMs)));
-        const movingOk = goRight ? S.v > 0.0004 : S.v < -0.0004;     // one swing direction only, the return stays dark
+        const movingOk = dir.value === 'b' ? Math.abs(S.v) > 0.0004 : goRight ? S.v > 0.0004 : S.v < -0.0004;   // one direction, or both
         const u = S.ampCm ? (p * S.ampCm + textCm / 2) / textCm : -1;   // 0..1 across the text
         if (movingOk && u >= 0 && u < 1) {
           const ci = Math.floor(u * N);
