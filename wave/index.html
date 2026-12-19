@@ -52,7 +52,7 @@
   <div class="card">
     <div class="field">
       <div class="row"><label for="slit">Letter height (smaller = slower, gentler swing)</label><output id="slitOut"></output></div>
-      <input type="range" id="slit" min="2" max="10" step="0.5" value="4">
+      <input type="range" id="slit" min="2" max="10" step="0.5" value="8">
     </div>
     <div class="field">
       <div class="row"><label for="hold">Frames per column (higher = slower)</label><output id="holdOut"></output></div>
@@ -60,13 +60,21 @@
     </div>
     <div class="two">
       <div class="field">
-        <label for="dir">Wave direction</label>
-        <select id="dir"><option value="r">Left to right →</option><option value="l">Right to left ←</option></select>
+        <label for="dir">Text shows while swinging</label>
+        <select id="dir"><option value="r">to the right →</option><option value="l">to the left ←</option></select>
       </div>
       <div class="field">
         <label for="color">Colour</label>
         <select id="color"><option value="#ffffff">White</option><option value="#39ff6a">Green</option><option value="#ff3b3b">Red</option><option value="#4cc2ff">Blue</option><option value="#ffb020">Amber</option></select>
       </div>
+    </div>
+    <div class="field" style="margin-top:14px">
+      <label><input type="checkbox" id="sync" checked> Sync to my swing (reads the motion sensor, fixes half-letters)</label>
+      <label><input type="checkbox" id="flip"> Text is mirrored or backwards: flip it</label>
+    </div>
+    <div class="field">
+      <div class="row"><label for="lat">Sensor delay compensation</label><output id="latOut"></output></div>
+      <input type="range" id="lat" min="0" max="120" step="5" value="40">
     </div>
   </div>
 
@@ -75,7 +83,7 @@
   <div class="card" style="margin-top:14px">
     <ol>
       <li>Turn the room lights down and the phone brightness up.</li>
-      <li>Hold the phone upright at arm's length and sweep it sideways by the distance and time shown above, then repeat.</li>
+      <li>Hold the phone upright at arm's length and swing it side to side like a pendulum, 20 to 40 cm each way. With sync on it locks on after 2 or 3 swings and the text appears on the swing in the direction you chose. If it reads backwards, tick "flip".</li>
       <li>Keep your eyes still: look at a fixed spot just past the phone. If you follow the phone, the text smears into a bar.</li>
       <li>Dashes mean you swing too fast, a bar means too slow: change the letter height or your speed. A screen only flashes 60 to 120 times a second, so keep the message to 2 or 3 letters.</li>
       <li>Tap the screen to stop. A long-exposure photo (1 second) captures it even better than your eyes.</li>
@@ -97,6 +105,7 @@
   const ROWS = 12, GAP_COLS = 6, CSS_PX_PER_CM = 63;
   const $ = id => document.getElementById(id);
   const msg = $('msg'), slit = $('slit'), hold = $('hold'), dir = $('dir'), color = $('color');
+  const sync = $('sync'), flip = $('flip'), lat = $('lat');
   const preview = $('preview'), stat = $('stat'), stage = $('stage'), screen = $('screen'), hint = $('hint');
   let hz = 60;
 
@@ -144,15 +153,18 @@
     // Every slice is a square dot as wide as it is tall. Swing so that one slice lands one dot-width
     // after the previous one: speed = dot size x slices per second. Smaller letters need a slower swing.
     const dotCm = slit.value / ROWS, sweepCm = n * dotCm, speed = dotCm * hz / h / 100;
-    stat.innerHTML = `Your screen draws about <b>${hz} slices per second</b>. One pass is <b>${cols.length}</b> slices: sweep the phone about <b>${Math.round(sweepCm)} cm</b> in <b>${secs.toFixed(2)} s</b> (about ${speed.toFixed(2)} m/s, a relaxed arm swing).`;
+    stat.innerHTML = sync.checked
+      ? `Synced to your swing, the text is painted in the air about <b>${Math.round(cols.length * dotCm)} cm</b> wide. Your screen draws about <b>${hz} slices per second</b>, so swing through the middle at about <b>${speed.toFixed(1)} m/s</b> or slower. Faster swings skip slices, and the page widens the ones it shows to fill the gaps. Give it two or three swings to lock on.`
+      : `Your screen draws about <b>${hz} slices per second</b>. One pass is <b>${cols.length}</b> slices: sweep the phone about <b>${Math.round(sweepCm)} cm</b> in <b>${secs.toFixed(2)} s</b> (about ${speed.toFixed(2)} m/s, a relaxed arm swing).`;
   }
 
   function refresh() {
+    $('latOut').textContent = lat.value + ' ms';
     $('slitOut').textContent = slit.value + ' cm';
     $('holdOut').textContent = hold.value;
     drawPreview();
   }
-  [msg, slit, hold, dir, color].forEach(e => e.addEventListener('input', refresh));
+  [msg, slit, hold, dir, color, sync, flip, lat].forEach(e => e.addEventListener('input', refresh));
 
   // Measure the screen's real refresh rate: it caps how many columns per second we can show.
   (function measure() {
@@ -165,10 +177,46 @@
   refresh();
 
   // ---- stage ----
-  let running = false, raf = 0, wake = null;
+  let running = false, raf = 0, wake = null, stopSync = () => {};
+
+  // Position from the motion sensor. For a back-and-forth swing, acceleration = -w^2 x, so the
+  // high-passed sideways acceleration is the position (upside down). No integrating, so no drift.
+  function newSync() { return { t: 0, p: 0, v: 0, mean: null, A: 3, lastSign: 0, lastCross: 0, halves: [], ampCm: 0 }; }
+  function syncSample(S, e) {
+    const a = e.accelerationIncludingGravity;
+    if (!a || a.x == null) return;
+    const t = performance.now(), x = flip.checked ? -a.x : a.x;
+    if (S.mean === null) S.mean = x;
+    S.mean += (x - S.mean) * 0.01;                      // slow average = gravity and drift; subtract it
+    const hp = x - S.mean;
+    S.A = Math.max(S.A * 0.998, Math.abs(hp), 0.6);     // swing strength; forgets slowly so a gentler swing re-scales. 0.6 floor: a phone held still reads about 0.05 noise
+    const p = Math.max(-1, Math.min(1, -hp / S.A));     // position right of centre, -1..1
+    if (S.t) { const dt = t - S.t; if (dt > 0 && dt < 100) S.v = S.v * 0.6 + 0.4 * (p - S.p) / dt; }   // p per ms
+    S.p = p; S.t = t;
+    const sign = Math.abs(p) > 0.2 ? Math.sign(p) : 0;   // centre crossings give half the swing period
+    if (sign && sign !== S.lastSign) {
+      if (S.lastSign && S.lastCross) { S.halves.push(t - S.lastCross); if (S.halves.length > 6) S.halves.shift(); }
+      S.lastSign = sign; S.lastCross = t;
+    }
+    if (S.halves.length >= 2) {
+      const half = S.halves.reduce((s, v) => s + v, 0) / S.halves.length / 1000, w = Math.PI / half;
+      const cm = S.A / (w * w) * 100;                    // swing amplitude: a_peak / w^2
+      S.ampCm += (cm - S.ampCm) * (S.ampCm ? 0.2 : 1);
+    }
+  }
+
   async function start() {
     const cols = currentCols(), n = cols.length, h = +hold.value, col = color.value;
+    // iPhone asks for motion permission only from inside a tap, so this must be the first await.
+    let sensorOk = false;
+    if (sync.checked && window.DeviceMotionEvent && window.isSecureContext) {
+      try { sensorOk = typeof DeviceMotionEvent.requestPermission === 'function' ? (await DeviceMotionEvent.requestPermission()) === 'granted' : true; } catch (e) {}
+    }
+    const S = newSync(), onMotion = e => syncSample(S, e), t0 = performance.now();
+    if (sensorOk) addEventListener('devicemotion', onMotion);
+    stopSync = () => removeEventListener('devicemotion', onMotion);
     stage.hidden = false; running = true; hint.style.opacity = 1;
+    hint.textContent = sensorOk ? 'Swing me side to side. It locks on after 2 or 3 swings. Tap to stop.' : 'Wave me side to side. Tap to stop.';
     try { await stage.requestFullscreen?.(); } catch (e) {}
     try { wake = await navigator.wakeLock?.request('screen'); } catch (e) {}
     const dpr = window.devicePixelRatio || 1;
@@ -179,23 +227,46 @@
     const letterPx = Math.min(+slit.value * CSS_PX_PER_CM * dpr, H * 0.96);
     const cell = letterPx / ROWS, pad = cell * 0.12, top = (H - letterPx) / 2;
     const slitPx = Math.max(1, Math.round(cell - pad * 2)), x0 = Math.round((W - slitPx) / 2);
-    let frame = 0, idx = -1;
+    const tcols = makeBitmap(msg.value.trim() || ' '), N = tcols.length;
+    const textCm = N * (+slit.value / ROWS), goRight = dir.value === 'r', latMs = +lat.value;
+    let frame = 0, idx = -1, lastCi = -1, warned = false;
+    function blank() { g.fillStyle = '#000'; g.fillRect(0, 0, W, H); }
+    function slice(bits, widthPx) {
+      blank(); g.fillStyle = col;
+      const x = Math.round((W - widthPx) / 2);
+      bits.forEach((on, y) => { if (on) g.fillRect(x, top + y * cell + pad, widthPx, cell - pad * 2); });
+    }
     function tick() {
       if (!running) return;
-      if (frame++ % h === 0) {
-        idx = (idx + 1) % n;
-        g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
-        g.fillStyle = col;
-        cols[idx].forEach((on, y) => { if (on) g.fillRect(x0, top + y * cell + pad, slitPx, cell - pad * 2); });
+      const now = performance.now();
+      if (sensorOk && S.t && now - S.t < 300) {
+        // Show the slice that belongs at the phone's position right now (extrapolated by the sensor delay).
+        const p = Math.max(-1.3, Math.min(1.3, S.p + S.v * (now - S.t + latMs)));
+        const movingOk = goRight ? S.v > 0.0004 : S.v < -0.0004;     // one swing direction only, the return stays dark
+        const u = S.ampCm ? (p * S.ampCm + textCm / 2) / textCm : -1;   // 0..1 across the text
+        if (movingOk && u >= 0 && u < 1) {
+          const ci = Math.floor(u * N);
+          const step = lastCi < 0 ? 1 : Math.min(6, Math.max(1, Math.abs(ci - lastCi)));   // skipped columns: widen the slice
+          lastCi = ci; slice(tcols[ci], Math.max(1, Math.round(cell * step - pad * 2)));
+        } else { lastCi = -1; blank(); }
+      } else {
+        if (sensorOk && !S.t && !warned && now - t0 > 1500) { warned = true; hint.textContent = 'No motion data, using the timer instead.'; hint.style.opacity = 1; }
+        if (frame++ % h === 0) {
+          idx = (idx + 1) % n;
+          g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+          g.fillStyle = col;
+          cols[idx].forEach((on, y) => { if (on) g.fillRect(x0, top + y * cell + pad, slitPx, cell - pad * 2); });
+        }
       }
       raf = requestAnimationFrame(tick);
     }
+    window.__wave = { S };   // read-only handle used by the simulated-swing test
     tick();
-    setTimeout(() => { hint.style.opacity = 0; }, 2500);
+    setTimeout(() => { hint.style.opacity = 0; }, sensorOk ? 5000 : 2500);
     setTimeout(() => stage.addEventListener('pointerdown', stop, { once: true }), 500);  // ignore the tap that started it
   }
   function stop() {
-    running = false; cancelAnimationFrame(raf); stage.hidden = true;
+    running = false; cancelAnimationFrame(raf); stage.hidden = true; stopSync();
     try { wake?.release(); } catch (e) {}
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
   }
